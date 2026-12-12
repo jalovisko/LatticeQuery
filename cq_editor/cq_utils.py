@@ -1,3 +1,6 @@
+import os
+import tempfile
+
 import cadquery as cq
 from cadquery.occ_impl.assembly import toCAF
 
@@ -6,22 +9,61 @@ from importlib import reload
 from types import SimpleNamespace
 
 from OCP.XCAFPrs import XCAFPrs_AISObject
-from OCP.TopoDS import TopoDS_Shape
+from OCP.BRep import BRep_Builder
+from OCP.RWStl import RWStl
+from OCP.TopoDS import TopoDS_Shape, TopoDS_Face
 from OCP.AIS import AIS_ColoredShape
 from OCP.Quantity import \
     Quantity_TOC_RGB as TOC_RGB, Quantity_Color
     
 from PyQt5.QtGui import QColor
 
+def is_mesh(obj) -> bool:
+    """True for triangle meshes such as lq.implicit.Mesh.
+
+    Duck-typed: warp is an optional dependency, and lq modules are re-imported
+    on every render, which would break isinstance checks.
+    """
+    return not isinstance(obj, type) and \
+        all(hasattr(obj, a) for a in ('vertices', 'faces', 'write_stl'))
+
+def mesh_to_shape(mesh) -> cq.Shape:
+    """Wrap a triangle mesh in a face that has a triangulation but no surface."""
+
+    if len(mesh.faces) == 0:
+        raise ValueError('Cannot display an empty mesh')
+
+    # Going through a temporary STL is much faster than filling the
+    # triangulation node by node from Python.
+    fd, fname = tempfile.mkstemp(suffix='.stl')
+    os.close(fd)
+    try:
+        mesh.write_stl(fname)
+        triangulation = RWStl.ReadFile_s(fname)
+    finally:
+        os.remove(fname)
+
+    if triangulation is None:
+        raise ValueError('Could not convert the mesh for display')
+
+    face = TopoDS_Face()
+    BRep_Builder().MakeFace(face, triangulation)
+
+    return cq.Shape.cast(face)
+
 def find_cq_objects(results : dict):
 
-    return {k:SimpleNamespace(shape=v,options={}) for k,v in results.items() if isinstance(v,cq.Workplane)}
+    return {k:SimpleNamespace(shape=v,options={}) for k,v in results.items() if isinstance(v,cq.Workplane) or is_mesh(v)}
 
 def to_compound(obj : Union[cq.Workplane, List[cq.Workplane], cq.Shape, List[cq.Shape]]):
 
     vals = []
 
-    if isinstance(obj,cq.Workplane):
+    if is_mesh(obj):
+        vals.append(mesh_to_shape(obj))
+    elif isinstance(obj,list) and any(is_mesh(o) for o in obj):
+        vals.extend(to_compound(o) for o in obj)
+    elif isinstance(obj,cq.Workplane):
         vals.extend(obj.vals())
     elif isinstance(obj,cq.Shape):
         vals.append(obj)
@@ -68,6 +110,15 @@ def make_AIS(obj : Union[cq.Workplane, List[cq.Workplane], cq.Shape, List[cq.Sha
 
 def export(obj : Union[cq.Workplane, List[cq.Workplane]], type : str,
            file, precision=1e-1):
+
+    objs = obj if isinstance(obj,list) else [obj]
+
+    if any(is_mesh(o) for o in objs):
+        if type != 'stl':
+            raise ValueError(f'Meshes can only be exported to STL, not {type.upper()}')
+        if len(objs) == 1:
+            objs[0].write_stl(file)
+            return
 
     comp = to_compound(obj)
 

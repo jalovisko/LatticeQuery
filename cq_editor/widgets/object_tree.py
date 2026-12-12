@@ -9,7 +9,7 @@ from OCP.gp import gp_Dir, gp_Pnt, gp_Ax1
 
 from ..mixins import ComponentMixin
 from ..icons import icon
-from ..cq_utils import make_AIS, export, to_occ_color, is_obj_empty, get_occ_color
+from ..cq_utils import make_AIS, export, to_occ_color, is_obj_empty, get_occ_color, is_mesh
 from ..utils import splitter, layout, get_save_filename
 
 class TopTreeItem(QTreeWidgetItem):
@@ -348,7 +348,9 @@ class ObjectTree(QWidget,ComponentMixin):
         item = items[-1]
         if item.parent() is self.CQ:
             self._export_STL_action.setEnabled(True)
-            self._export_STEP_action.setEnabled(True)
+            # meshes have no exact geometry to write to STEP
+            self._export_STEP_action.setEnabled(
+                not any(is_mesh(i.shape) for i in items if i.parent() is self.CQ))
             self._clear_current_action.setEnabled(True)
             self.sigCQObjectSelected.emit(item.shape)
             self.properties_editor.setParameters(item.properties,
@@ -356,7 +358,8 @@ class ObjectTree(QWidget,ComponentMixin):
             self.properties_editor.setEnabled(True)
         elif item is self.CQ and item.childCount()>0:
             self._export_STL_action.setEnabled(True)
-            self._export_STEP_action.setEnabled(True)
+            self._export_STEP_action.setEnabled(
+                not any(is_mesh(item.child(i).shape) for i in range(item.childCount())))
         else:
             self._export_STL_action.setEnabled(False)
             self._export_STEP_action.setEnabled(False)
