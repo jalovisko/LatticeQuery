@@ -19,7 +19,6 @@ import time
 from pathlib import Path
 
 from lq.implicit import gyroid_heterogeneous_lattice as implicit_gyroid
-from lq.implicit._device import resolve_device
 
 L, T_MIN, T_MAX = 20.0, 1.0, 2.0
 SIZES = [1, 2, 3, 4, 6, 8, 12, 16]
@@ -51,10 +50,10 @@ def main():
 
     out = args.out or Path(tempfile.mkdtemp(prefix="lq_bench_"))
     out.mkdir(parents=True, exist_ok=True)
-    device = resolve_device(args.device)
+    device = args.device
     implicit_gyroid(L, T_MIN, T_MAX, 1, 1, 1, device=device)  # warm-up / JIT
 
-    print(f"device={device}  cell={L}  thickness {T_MIN}->{T_MAX}  STLs in {out}")
+    print(f"device={device or 'auto'}  cell={L}  thickness {T_MIN}->{T_MAX}  STLs in {out}")
     print(f"{'N^3':>8} {'implicit s':>11} {'triangles':>11} {'closed':>7} {'cadquery s':>11}")
     for n in SIZES:
         try:

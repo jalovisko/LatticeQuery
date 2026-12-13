@@ -12,12 +12,45 @@ import warp as _wp
 # No init banner / kernel-compile logs in the editor console; warnings still show.
 _wp.config.log_level = max(_wp.config.log_level, _wp.LOG_WARNING)
 
+from .beams import beam_lattice
+from .cells import (
+    bcc_heterogeneous_lattice,
+    cubic_heterogeneous_lattice,
+    cylinder,
+    diamond_heterogeneous_lattice,
+    fbcc_heterogeneous_lattice,
+    fcc_heterogeneous_lattice,
+    fcc_martensite,
+    rco_heterogeneous_lattice,
+    tco_heterogeneous_lattice,
+    tcubic_heterogeneous_lattice,
+)
 from .mesh import Mesh, extract_mesh
-from .tpms import gyroid_heterogeneous_lattice, gyroid_homogeneous_lattice
+from .tpms import (
+    gyroid_heterogeneous_lattice,
+    gyroid_homogeneous_lattice,
+    schwartz_d_heterogeneous_lattice,
+    schwartz_p_heterogeneous_lattice,
+    transition_layer,
+)
 
 __all__ = [
     "Mesh",
     "extract_mesh",
+    "beam_lattice",
+    "bcc_heterogeneous_lattice",
+    "cubic_heterogeneous_lattice",
+    "cylinder",
+    "diamond_heterogeneous_lattice",
+    "fbcc_heterogeneous_lattice",
+    "fcc_heterogeneous_lattice",
+    "fcc_martensite",
+    "rco_heterogeneous_lattice",
+    "tco_heterogeneous_lattice",
+    "tcubic_heterogeneous_lattice",
     "gyroid_heterogeneous_lattice",
     "gyroid_homogeneous_lattice",
+    "schwartz_d_heterogeneous_lattice",
+    "schwartz_p_heterogeneous_lattice",
+    "transition_layer",
 ]
