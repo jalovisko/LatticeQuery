@@ -1,0 +1,83 @@
+# GPU homogenization of lattice unit cells
+
+First step of a case study connecting LatticeQuery with numerical methods and
+machine learning on NVIDIA CUDA-X libraries:
+
+1. **Generate** lattice unit cells as voxel fields (LatticeQuery's implicit backend, Warp).
+2. **Compute** their effective elastic properties with FFT-based homogenization (cuFFT via CuPy). *This folder.*
+3. **Learn** a surrogate model from cell parameters to properties (cuML or PyTorch). *Next.*
+4. **Design** graded lattices that match a target stiffness field, and export them with `lq.implicit`. *Next.*
+5. **Validate** selected designs with full simulations and printed specimens. *Next.*
+
+## What it does
+
+`homogenize.py` computes the effective 6x6 stiffness matrix of a periodic unit
+cell given as a voxel grid of solid volume fractions. It solves the cell
+problem with the Fourier-Galerkin method and conjugate gradients
+(Zeman et al. 2010; de Geus et al. 2017):
+
+* the strain is the prescribed macroscopic strain plus a periodic, compatible fluctuation;
+* compatibility is enforced by an orthogonal projection applied in Fourier space, so each CG iteration costs one forward and one inverse FFT of the six stress components;
+* the six load cases are solved together as one batch, which keeps the GPU busy with large FFTs;
+* voids are a very compliant phase (`void_stiffness`, default 1e-3 of the solid);
+* everything is computed in float64. In float32, CG stalls or diverges at realistic stiffness contrasts.
+
+The same code runs on the CPU with NumPy when CuPy or a GPU is not available.
+
+`microstructures.py` voxelises test cells: gyroid and Schwartz P sheets (the
+same formulas as `lq.implicit`), simple cubic struts and laminates.
+
+## Running it
+
+```bash
+pip install -r case_studies/gpu_homogenization/requirements.txt   # CuPy; optional
+cd case_studies/gpu_homogenization
+python validate.py            # about 2 minutes on an RTX 5080; --quick for a smoke test
+pytest                        # fast CPU checks
+```
+
+```python
+import microstructures as ms
+from homogenize import homogenize
+
+r = homogenize(ms.gyroid_sheet(65, thickness=0.1))
+r.C                        # 6x6 effective stiffness (Voigt, solid E = 1)
+r.young_modulus((1, 1, 1)) # directional Young's modulus
+r.zener_ratio()            # 1 for an isotropic material
+```
+
+## Results
+
+Full output: [`results/validation.md`](results/validation.md). Summary, on an RTX 5080 with 65^3 grids:
+
+| Check | Result |
+|---|---|
+| Laminate vs. exact (Backus) solution | agrees to 1e-14 |
+| Gyroid vs. Hashin-Shtrikman upper bounds | bulk and shear moduli within the bounds |
+| Gyroid cubic symmetry | exact up to voxel sampling (4e-5) |
+| Grid convergence, gyroid E | 65^3 is within 1.1% of 129^3 |
+| GPU vs. CPU | same result (1.7e-14), GPU 18x faster at 33^3 |
+| Simple cubic struts vs. slender-beam theory | 8-12% stiffer, as expected from the stiff nodes and the void phase |
+| Speed | 2.2 s per cell at 65^3, 24 s at 129^3 |
+
+![Stiffness of sheet TPMS against density](results/density_sweep.png)
+
+A first sweep of 18 cells (`results/density_sweep.csv`) gives Gibson-Ashby
+exponents E/E_s ~ rho^n of n = 1.3 for the gyroid and 1.2-1.5 for Schwartz P,
+with the gyroid nearly isotropic (Zener ratio 1.16) and Schwartz P strongly
+direction-dependent. These are yet to be compared with published values.
+
+## Limitations
+
+* **Void stiffness.** The result depends on the stiffness given to the voids: gyroid E drops by 3% from 1e-3 to 1e-4, and the true limit for empty voids is lower still. Use 1e-4 for final data (3x more iterations) or a discretisation that handles voids better, such as the rotated or staggered schemes of Willot (2015) and Schneider et al. (2016).
+* **Odd grid sizes.** On even grids the Nyquist mode cannot be made compatible and is dropped, which costs accuracy at sharp interfaces (0.5% on a laminate at 64^3). Use odd sizes such as 65 or 97.
+* **Memory.** 129^3 needs about 10 GB of GPU memory.
+* **Periodic cells.** Homogenization assumes the cell repeats indefinitely. That holds well inside a part, less so near its boundary or where grading changes quickly from cell to cell.
+* **Geometry.** The cells are voxelised here with the formulas of `lq.implicit`, not by calling it. Exposing the fields from `lq.implicit` would let any of its lattices, including beam lattices, be homogenized directly.
+
+## Next steps
+
+1. Generate a dataset over topology, thickness or strut diameter, and truncation (thousands of cells, about 2 s each).
+2. Cross-check a subset with a voxel finite-element solver (cuSPARSE/AmgX or an established code).
+3. Train a surrogate model on the dataset, with uncertainty (Gaussian process in cuML, or a small neural network).
+4. Optimise the per-cell grading of a part for a target stiffness field and generate it with `lq.implicit`.

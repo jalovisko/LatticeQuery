@@ -1,0 +1,4 @@
+# On top of LatticeQuery's own dependencies.
+# Pick the CuPy wheel matching your CUDA version (cupy-cuda12x for CUDA 12).
+# Without CuPy everything still runs on the CPU with NumPy, only slower.
+cupy-cuda13x>=14
