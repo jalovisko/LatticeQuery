@@ -1,12 +1,14 @@
 """Convergence study: linear against quadratic tetrahedra, uniform against
 adaptive, sharp against blended joints.
 
-    python validate.py
+    python validate.py            # everything, a few minutes on the GPU
+    python validate.py --report   # only the table and plot, from the saved data
 
 Writes results/convergence.csv, .md and .png.
 """
 
 import csv
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -53,18 +55,29 @@ def main():
         w.writeheader()
         w.writerows(rows)
 
+    write_vtu(mesh_cell(CASES["gyroid, t = 0.1"][0], 16), OUT / "gyroid.vtu")
+    report()
+
+
+def report():
+    """Table and plot from results/convergence.csv."""
+    with open(OUT / "convergence.csv") as fh:
+        rows = [{k: v if k == "case" or v in ("", "adaptive") else float(v) for k, v in r.items()}
+                for r in csv.DictReader(fh)]
+
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(1, len(CASES), figsize=(4 * len(CASES), 3.8))
     lines = ["# Mesh convergence\n", "E is along z for the rod and [100] otherwise. The rod's reference is exact; "
-             "the others use the last adaptive mesh, so its error is 0 by definition. The estimate is the "
+             "the others use the quadratic mesh with the most unknowns, so its error is 0 by definition. The estimate is the "
              "adaptive method's own, summed over the six eigenmodes of the stiffness.\n",
              "| case | elements | n | unknowns | density | E | error | smallest dihedral | estimate | solve (s) |",
              "|" + "---|" * 10]
     for ax, case in zip(axes, CASES):
-        ref = np.pi * 0.04 if case.startswith("rod") else [r for r in rows if r["case"] == case][-1]["E"]
+        ref = np.pi * 0.04 if case.startswith("rod") else max(
+            (r for r in rows if r["case"] == case and r["order"] != 1), key=lambda r: r["dofs"])["E"]
         for order, label, colour in ((1, "linear (Tet4)", "#c2571a"), (2, "quadratic (Tet10)", "#1f5fa8"),
                                      ("adaptive", "adaptive Tet10", "#2a8a57")):
             d = [r for r in rows if r["case"] == case and r["order"] == order]
@@ -74,9 +87,9 @@ def main():
             show = error > 0
             ax.loglog(np.array([r["dofs"] for r in d])[show], error[show], "o-", ms=4, color=colour, label=label)
             for r in d:
-                lines.append(f"| {case} | {label} | {r['n']} | {r['dofs']} | {r['density']:.5f} | {r['E']:.6f} | "
+                lines.append(f"| {case} | {label} | {r['n']:.0f} | {r['dofs']:.0f} | {r['density']:.5f} | {r['E']:.6f} | "
                              f"{r['E'] / ref - 1:+.2%} | {r['min_dihedral']:.0f} | "
-                             + (f"{r['estimate']:.3f}" if "estimate" in r else "") + " | "
+                             + (f"{r['estimate']:.3f}" if r["estimate"] != "" else "") + " | "
                              f"{r['solve_seconds']:.1f} |")
         ax.set_title(case)
         ax.set_xlabel("unknowns")
@@ -86,8 +99,7 @@ def main():
     fig.tight_layout()
     fig.savefig(OUT / "convergence.png", dpi=140)
     (OUT / "convergence.md").write_text("\n".join(lines) + "\n\n![Convergence](convergence.png)\n")
-    write_vtu(mesh_cell(CASES["gyroid, t = 0.1"][0], 16), OUT / "gyroid.vtu")
 
 
 if __name__ == "__main__":
-    main()
+    report() if "--report" in sys.argv else main()

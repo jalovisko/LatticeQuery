@@ -8,4 +8,4 @@ LatticeQuery.
 | Folder | Topic |
 |---|---|
 | [`gpu_homogenization`](gpu_homogenization) | Effective elastic properties of lattice unit cells with FFT-based homogenization on the GPU (cuFFT via CuPy). First step towards ML-driven design of graded lattices. |
-| [`high_order_meshing`](high_order_meshing) | Periodic linear and curved quadratic tetrahedral meshes of unit cells, with finite-element homogenization on the GPU. Includes a check of the FFT dataset. |
+| [`high_order_meshing`](high_order_meshing) | Periodic curved quadratic tetrahedral meshes of unit cells with solver-aware adaptivity, and finite-element homogenization on the GPU. Includes a check of the FFT dataset. |
