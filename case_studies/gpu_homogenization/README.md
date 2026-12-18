@@ -72,9 +72,14 @@ exponents E/E_s ~ rho^n of n = 1.3 for the gyroid and 1.2-1.5 for Schwartz P,
 with the gyroid nearly isotropic (Zener ratio 1.16) and Schwartz P strongly
 direction-dependent. These are yet to be compared with published values. This
 sweep uses void stiffness 1e-3; the dataset below uses 1e-4 and gives n = 1.5
-for the gyroid, because stiffer voids flatten the curve most at low density.
+for the gyroid. Neither is reliable at low density: see the warning below.
 
 ## Dataset
+
+> **Do not train on this dataset yet.** A finite-element check
+> ([`../high_order_meshing`](../high_order_meshing)) found it 8-18% too soft for
+> thin sheets, and far too stiff (up to 2.9 times) for thin beam cells in
+> directions where they are very compliant. It needs to be recomputed.
 
 `results/dataset.csv`: 150 cells for each of the 14 topologies, 2,100 in all,
 sampled with Latin hypercube sampling over sheet thickness (0.04-0.25 of the
@@ -95,8 +100,8 @@ loading gives n near 2 (bcc along [100], diamond). Full table:
 
 ## Limitations
 
-* **Grid.** The dataset uses 49^3, about 2% below the converged stiffness for the gyroid at t = 0.1; thin struts at the low end of the radius range are only 4 voxels across, so their error is larger. Cross-check a subset at 97^3.
-* **Void stiffness.** The result depends on the stiffness given to the voids: gyroid E drops by 3% from 1e-3 to 1e-4, and the true limit for empty voids is lower still. Use 1e-4 for final data (3x more iterations) or a discretisation that handles voids better, such as the rotated or staggered schemes of Willot (2015) and Schneider et al. (2016).
+* **Grid.** The grid error grows as features get thinner and voids softer. With 49^3 and voids at 1e-4, sheets are 2% too soft at thickness 0.24 and 8-18% at 0.05.
+* **Void stiffness.** Softer voids are not automatically better. Stiff voids carry load, which dominates in very compliant cells; soft voids amplify the grid error. For the gyroid at t = 0.1, finite elements with empty voids give E = 0.1124; here 65^3 gives 0.1110 with 1e-3 and 0.1075 with 1e-4. Refine the grid along with softer voids, or use a discretisation that handles voids better, such as the rotated or staggered schemes of Willot (2015) and Schneider et al. (2016).
 * **Odd grid sizes.** On even grids the Nyquist mode cannot be made compatible and is dropped, which costs accuracy at sharp interfaces (0.5% on a laminate at 64^3). Use odd sizes such as 65 or 97.
 * **Memory.** 129^3 needs about 10 GB of GPU memory.
 * **Periodic cells.** Homogenization assumes the cell repeats indefinitely. That holds well inside a part, less so near its boundary or where grading changes quickly from cell to cell.
@@ -104,6 +109,6 @@ loading gives n near 2 (bcc along [100], diamond). Full table:
 
 ## Next steps
 
-1. Cross-check a subset with a voxel finite-element solver (cuSPARSE/AmgX or an established code).
+1. Recompute the dataset with the finite-element solver in `../high_order_meshing`, which found the errors above.
 2. Train a surrogate model on the dataset, with uncertainty (Gaussian process in cuML, or a small neural network).
 3. Optimise the per-cell grading of a part for a target stiffness field and generate it with `lq.implicit`.

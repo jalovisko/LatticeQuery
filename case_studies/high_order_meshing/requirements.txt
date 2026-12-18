@@ -1,0 +1,5 @@
+numpy
+scipy>=1.12
+matplotlib
+# Optional, for the GPU. Use cupy-cuda12x with CUDA 12. Without CuPy everything runs on the CPU.
+cupy-cuda13x>=14
