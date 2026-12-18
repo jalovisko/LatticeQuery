@@ -32,6 +32,12 @@ def default_xp():
     return np
 
 
+def free_memory():
+    """Return cached GPU memory to the system."""
+    if default_xp() is cp and cp is not None:
+        cp.get_default_memory_pool().free_all_blocks()
+
+
 def quadrature(m):
     """Conical Gauss rule on the unit tetrahedron, exact to degree 2m - 1."""
     rules = []
@@ -51,6 +57,19 @@ def isotropic(E=1.0, nu=0.3):
     return D
 
 
+def strain_matrix(dN, J_inverse, xp):
+    """Strain-displacement matrices (M, 6, 3 k) at one reference point."""
+    G = xp.einsum("na,eai->eni", dN, J_inverse)
+    M, k = G.shape[:2]
+    B = xp.zeros((M, 6, k, 3))
+    for i in range(3):
+        B[:, i, :, i] = G[:, :, i]
+    for row, (i, j) in zip((3, 4, 5), ((1, 2), (0, 2), (0, 1))):
+        B[:, row, :, i] = G[:, :, j]
+        B[:, row, :, j] = G[:, :, i]
+    return B.reshape(M, 6, 3 * k)
+
+
 @dataclass
 class Result:
     C: np.ndarray            # (6, 6) effective stiffness, Voigt 11 22 33 23 13 12
@@ -58,6 +77,7 @@ class Result:
     seconds: float
     volume_fraction: float
     dofs: int
+    u: object = None         # (3 N, 6) displacement fluctuations, on the solver's device
 
     def young_modulus(self, direction=(1, 0, 0)):
         x, y, z = np.asarray(direction, float) / np.linalg.norm(direction)
@@ -84,14 +104,7 @@ def homogenize(mesh, E_solid=1.0, nu_solid=0.3, tol=1e-6, max_iter=20000, xp=Non
         det = xp.linalg.det(J)
         if float(det.min()) <= 0:
             raise ValueError("The mesh has inverted elements")
-        G = xp.einsum("na,eai->eni", dN[q], xp.linalg.inv(J))
-        B = xp.zeros((M, 6, k, 3))
-        for i in range(3):
-            B[:, i, :, i] = G[:, :, i]
-        for row, (i, j) in zip((3, 4, 5), ((1, 2), (0, 2), (0, 1))):
-            B[:, row, :, i] = G[:, :, j]
-            B[:, row, :, j] = G[:, :, i]
-        B = B.reshape(M, 6, 3 * k)
+        B = strain_matrix(dN[q], xp.linalg.inv(J), xp)
         DB = (D @ B) * (w[q] * det)[:, None, None]
         Ke += B.transpose(0, 2, 1) @ DB
         Fe += DB.transpose(0, 2, 1)
@@ -137,4 +150,4 @@ def homogenize(mesh, E_solid=1.0, nu_solid=0.3, tol=1e-6, max_iter=20000, xp=Non
     C = volume * D + F.T @ u
     C = 0.5 * (C + C.T)
     C = C.get() if hasattr(C, "get") else C
-    return Result(C, n, time.perf_counter() - start, volume, 3 * N)
+    return Result(C, n, time.perf_counter() - start, volume, 3 * N, u)

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
+from fem import default_xp
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repository root, for lq
 
 
@@ -68,20 +70,26 @@ def beams(struts, radius, nodes=(), node_radius=0.0, blend=0.0):
             if np.all(np.minimum(p, q) - reach <= 1) and np.all(np.maximum(p, q) + reach >= 0):
                 unique[tuple(np.round([*p, *q, r], 9))] = (p, q, r)
 
+    A, B, R = (np.array(v) for v in zip(*unique.values()))
+    AB = B - A
+    L2 = np.maximum((AB * AB).sum(1), 1e-300)
+
+    def evaluate(x, xp):
+        a, ab, l2, r = (xp.asarray(v) for v in (A, AB, L2, R))
+        d = x[:, None] - a
+        s = xp.clip((d * ab).sum(2) / l2, 0, 1)
+        d -= s[:, :, None] * ab
+        d = xp.sqrt((d * d).sum(2)) - r
+        return -blend * xp.log(xp.exp(-d / blend).sum(1)) if blend > 0 else d.min(1)
+
     def f(points):
-        x = points % 1.0
-        out = np.full(len(x), np.inf)
-        total = np.zeros(len(x))
-        for a, b, r in unique.values():
-            ab = b - a
-            l2 = ab @ ab
-            s = np.clip((x - a) @ ab / l2, 0, 1) if l2 > 0 else np.zeros(len(x))
-            d = np.linalg.norm(x - a - s[:, None] * ab, axis=1) - r
-            if blend > 0:
-                total += np.exp(-d / blend)
-            else:
-                out = np.minimum(out, d)
-        return -blend * np.log(total) if blend > 0 else out
+        x = np.asarray(points) % 1.0
+        xp = default_xp() if len(x) > 2000 else np
+        out = np.empty(len(x))
+        for k in range(0, len(x), 200_000):
+            v = evaluate(xp.asarray(x[k:k + 200_000]), xp)
+            out[k:k + 200_000] = v.get() if hasattr(v, "get") else v
+        return out
     return f
 
 

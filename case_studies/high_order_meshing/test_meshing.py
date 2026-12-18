@@ -8,7 +8,8 @@ import pytest
 
 import fields
 from fem import homogenize, isotropic, quadrature
-from mesher import FACES, boundary_faces, mesh_cell
+from adapt import adapt
+from mesher import FACES, Mesh, _volumes, background, boundary_faces, mesh_cell
 
 CELLS = {"gyroid": fields.gyroid(0.15), "schwartz_p": fields.schwartz_p(0.15), "schwartz_d": fields.schwartz_d(0.15),
          "bcc": fields.lattice("bcc", 0.1, 0.12), "rod": fields.rod(0.2)}
@@ -69,3 +70,23 @@ def test_element_stiffness_energy_of_a_quadratic_field():
     integral = (w * np.linalg.det(J) * strain[:, 0] ** 2).sum()
     assert integral == pytest.approx(4 * 0.3 ** 5 / 60)
     assert np.abs(strain[:, 1:]).max() < 1e-12
+
+
+def test_local_refinement_stays_conforming():
+    grid = background(5)
+    rng = np.random.default_rng(0)
+    for _ in range(4):
+        grid = grid.refine(rng.choice(len(grid.tets), 30, replace=False))
+        assert np.abs(_volumes(grid.points, grid.tets)).sum() / 6 == pytest.approx(1)
+        assert len(boundary_faces(grid.tets)[0]) == 0  # raises if a face has more than two elements
+    assert Mesh(grid.points, grid.tets).min_dihedral()[0] > 44
+    mesh = mesh_cell(CELLS["bcc"], grid)
+    triangles = mesh.tets[:, :4][boundary_faces(mesh.tets)[0]]
+    assert len(triangles) and mesh.parents.max() < len(grid.tets)
+
+
+def test_adaptivity_lowers_the_estimate_and_the_stiffness():
+    _, _, history = adapt(CELLS["bcc"], 10, tol=0, max_steps=5, xp=np)
+    estimate = [h["discretisation"] + h["geometry"] for h in history]
+    assert estimate[-1] < 0.5 * estimate[0]
+    assert history[-1]["E100"] < history[0]["E100"]

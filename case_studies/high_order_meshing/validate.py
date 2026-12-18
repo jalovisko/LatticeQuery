@@ -1,4 +1,5 @@
-"""Convergence study: linear against quadratic tetrahedra, sharp against blended joints.
+"""Convergence study: linear against quadratic tetrahedra, uniform against
+adaptive, sharp against blended joints.
 
     python validate.py
 
@@ -11,7 +12,8 @@ from pathlib import Path
 import numpy as np
 
 import fields
-from fem import cp, homogenize
+from adapt import adapt
+from fem import free_memory, homogenize
 from mesher import mesh_cell, write_vtu
 
 OUT = Path(__file__).resolve().parent / "results"
@@ -32,16 +34,22 @@ def main():
             for n in SIZES:
                 mesh = mesh_cell(f, n, order)
                 r = homogenize(mesh)
-                if cp is not None:
-                    cp.get_default_memory_pool().free_all_blocks()
+                free_memory()
                 lo, hi = mesh.min_dihedral()
                 rows.append(dict(case=case, order=order, n=n, elements=len(mesh.tets), dofs=r.dofs,
                                  density=r.volume_fraction, E=r.young_modulus(direction), min_dihedral=lo,
                                  max_dihedral=hi, straightened=mesh.straightened, iterations=r.iterations,
                                  solve_seconds=r.seconds))
                 print(*(f"{v:.5g}" if isinstance(v, float) else v for v in rows[-1].values()), flush=True)
+        if not case.startswith("rod"):
+            for h in adapt(f, 14, tol=0.004, max_dofs=600_000)[2]:
+                rows.append(dict(case=case, order="adaptive", n=14, elements=h["elements"], dofs=h["dofs"],
+                                 density=h["density"], E=h["E100"], min_dihedral=h["min_dihedral"],
+                                 straightened=h["straightened"], iterations=h["iterations"],
+                                 solve_seconds=h["seconds"], estimate=h["discretisation"] + h["geometry"]))
+                print(*(f"{v:.5g}" if isinstance(v, float) else v for v in rows[-1].values()), flush=True)
     with open(OUT / "convergence.csv", "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        w = csv.DictWriter(fh, fieldnames=[*rows[0], "estimate"])
         w.writeheader()
         w.writerows(rows)
 
@@ -51,24 +59,30 @@ def main():
 
     fig, axes = plt.subplots(1, len(CASES), figsize=(4 * len(CASES), 3.8))
     lines = ["# Mesh convergence\n", "E is along z for the rod and [100] otherwise. The rod's reference is exact; "
-             "the others use the finest quadratic mesh, so their last quadratic entry is 0 by definition.\n",
-             "| case | elements | n | unknowns | density | E | error | dihedral angles | solve (s) |", "|" + "---|" * 9]
+             "the others use the last adaptive mesh, so its error is 0 by definition. The estimate is the "
+             "adaptive method's own, summed over the six eigenmodes of the stiffness.\n",
+             "| case | elements | n | unknowns | density | E | error | smallest dihedral | estimate | solve (s) |",
+             "|" + "---|" * 10]
     for ax, case in zip(axes, CASES):
         ref = np.pi * 0.04 if case.startswith("rod") else [r for r in rows if r["case"] == case][-1]["E"]
-        for order, label, colour in ((1, "linear (Tet4)", "#c2571a"), (2, "quadratic (Tet10)", "#1f5fa8")):
+        for order, label, colour in ((1, "linear (Tet4)", "#c2571a"), (2, "quadratic (Tet10)", "#1f5fa8"),
+                                     ("adaptive", "adaptive Tet10", "#2a8a57")):
             d = [r for r in rows if r["case"] == case and r["order"] == order]
+            if not d:
+                continue
             error = np.array([abs(r["E"] / ref - 1) for r in d])
             show = error > 0
             ax.loglog(np.array([r["dofs"] for r in d])[show], error[show], "o-", ms=4, color=colour, label=label)
             for r in d:
                 lines.append(f"| {case} | {label} | {r['n']} | {r['dofs']} | {r['density']:.5f} | {r['E']:.6f} | "
-                             f"{r['E'] / ref - 1:+.2%} | {r['min_dihedral']:.0f}-{r['max_dihedral']:.0f} | "
+                             f"{r['E'] / ref - 1:+.2%} | {r['min_dihedral']:.0f} | "
+                             + (f"{r['estimate']:.3f}" if "estimate" in r else "") + " | "
                              f"{r['solve_seconds']:.1f} |")
         ax.set_title(case)
         ax.set_xlabel("unknowns")
         ax.grid(True, which="both", alpha=0.25)
     axes[0].set_ylabel("relative error in E")
-    axes[0].legend()
+    axes[1].legend()
     fig.tight_layout()
     fig.savefig(OUT / "convergence.png", dpi=140)
     (OUT / "convergence.md").write_text("\n".join(lines) + "\n\n![Convergence](convergence.png)\n")

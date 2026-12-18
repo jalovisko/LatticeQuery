@@ -12,7 +12,8 @@ paper's angle guarantee does not strictly apply; `Mesh.min_dihedral` reports
 the real value.
 
 The background grid lives on a torus (opposite cell faces are the same
-vertices), so the mesh is periodic by construction. Vertices are stored once;
+vertices), so the mesh is periodic by construction. It can be refined locally
+(`Background.refine`), which is how sharp joints are resolved; see adapt.py. Vertices are stored once;
 `Mesh.element_points` gives unwrapped coordinates of every element.
 
 Quadratic meshes (Tet10) get mid-edge nodes, and those on the surface are
@@ -37,7 +38,7 @@ class Mesh:
     points: np.ndarray        # (N, 3), periodic with period 1
     tets: np.ndarray          # (M, 4) or (M, 10)
     straightened: int = 0     # curved elements made straight again to stay valid
-    h: float = 0.0            # background grid spacing
+    parents: np.ndarray = None  # background tetrahedron each element was cut from
 
     @property
     def order(self):
@@ -79,7 +80,60 @@ def _background(n):
         ring = [base, base + unit[j], base + unit[j] + unit[k], base + unit[k]]
         for a in range(4):
             tets.append(np.stack([centre(g), centre(g + unit[i]), corner(ring[a]), corner(ring[(a + 1) % 4])], 1))
-    return points, np.concatenate(tets)
+    return Background(points, np.concatenate(tets))
+
+
+@dataclass
+class Background:
+    """Conforming periodic background tetrahedra."""
+
+    points: np.ndarray
+    tets: np.ndarray
+
+    def refine(self, marked):
+        """Bisect the ``marked`` tetrahedra (indices) at their longest edge.
+
+        Neighbours are bisected too where needed to keep the grid conforming
+        (longest-edge bisection, ties broken by vertex numbers). On the BCC
+        grid this only produces a few element shapes.
+        """
+        points, tets = self.points, self.tets
+        split = np.empty(0, np.int64)  # keys of split edges, sorted
+        middle = np.empty(0, np.int64)  # and their midpoints
+        new = np.unique(_longest_edges(points, tets[marked])[0])
+        while True:
+            if len(new):
+                a, b = new >> 32, new & 0xFFFFFFFF
+                ids = len(points) + np.arange(len(new))
+                points = np.concatenate([points, points[a] + 0.5 * _min_image(points[b] - points[a])])
+                split, middle = np.concatenate([split, new]), np.concatenate([middle, ids])
+                order = np.argsort(split)
+                split, middle = split[order], middle[order]
+            longest, local, keys = _longest_edges(points, tets)
+            affected = np.isin(keys, split).any(1)
+            if not affected.any():
+                break
+            new = np.setdiff1d(longest[affected], split)
+            if len(new):
+                continue  # these must be split first
+            old, e = tets[affected], EDGES[local[affected]]
+            m = middle[np.searchsorted(split, longest[affected])]
+            first, second = old.copy(), old.copy()
+            row = np.arange(len(old))
+            first[row, e[:, 1]] = m
+            second[row, e[:, 0]] = m
+            tets = np.concatenate([tets[~affected], first, second])
+        return Background(points, tets)
+
+
+def _longest_edges(points, tets):
+    """Key and local index of each tetrahedron's longest edge, and all edge keys."""
+    pairs = tets[:, EDGES]
+    length = np.linalg.norm(_min_image(points[pairs[..., 1]] - points[pairs[..., 0]]), axis=2)
+    keys = (pairs.min(2).astype(np.int64) << 32) | pairs.max(2)
+    tied = length > length.max(1, keepdims=True) * (1 - 1e-9)
+    local = np.where(tied, keys, -1).argmax(1)
+    return keys[np.arange(len(tets)), local], local, keys
 
 
 def _unique_edges(pairs, n_points):
@@ -99,21 +153,24 @@ def _roots(f, a, d, fa, steps=40):
     return 0.5 * (lo + hi)
 
 
-def _split_prisms(p):
+def _split_prisms(p, index):
     """Split prisms (a b c | d e f, with a-d, b-e, c-f) into 3 tetrahedra.
+
+    Returns them with ``index`` reordered to match (see `add` in mesh_cell).
 
     Every quadrilateral is cut from its smallest vertex index, so that
     neighbouring elements agree.
     """
     if not len(p):
-        return np.empty((0, 4), int)
+        return np.empty((0, 4), int), index
     rotations = np.array([(0, 1, 2, 3, 4, 5), (1, 2, 0, 4, 5, 3), (2, 0, 1, 5, 3, 4),
                           (3, 5, 4, 0, 2, 1), (4, 3, 5, 1, 0, 2), (5, 4, 3, 2, 1, 0)])
     p = np.take_along_axis(p, rotations[p.argmin(1)], 1)
     one = np.minimum(p[:, 1], p[:, 5]) < np.minimum(p[:, 2], p[:, 4])
     A = p[one][:, [(0, 1, 2, 5), (0, 1, 5, 4), (0, 4, 5, 3)]]
     B = p[~one][:, [(0, 1, 2, 4), (0, 4, 2, 5), (0, 4, 5, 3)]]
-    return np.concatenate([A.reshape(-1, 4), B.reshape(-1, 4)])
+    tets = np.concatenate([A, B]).transpose(1, 0, 2).reshape(-1, 4)
+    return tets, np.concatenate([index[one], index[~one]])
 
 
 def _split_pyramids(quad, apex):
@@ -125,39 +182,66 @@ def _split_pyramids(quad, apex):
     return np.concatenate([np.column_stack([q[:, [0, 1, 2]], apex]), np.column_stack([q[:, [0, 2, 3]], apex])])
 
 
-def mesh_cell(f, n, order=2):
-    """Mesh the solid f < 0 of a periodic unit cell.
-
-    ``n`` is the number of background cubes per cell side. Features thinner
-    than about 1/n can be missed, so use at least two cubes per thickness.
-    """
+def background(n):
+    """Uniform background grid with ``n`` cubes per cell side."""
     if n < 4:
         raise ValueError("n must be at least 4")
-    points, tets = _background(n)
+    return _background(n)
+
+
+def mesh_cell(f, grid, order=2):
+    """Mesh the solid f < 0 of a periodic unit cell.
+
+    ``grid`` is a `Background`, or the number of background cubes per cell
+    side. Features thinner than about one cube can be missed, so use at least
+    two cubes per thickness.
+    """
+    grid = grid if isinstance(grid, Background) else background(grid)
+    points, tets = grid.points, grid.tets
     value = f(points)
     sign = np.sign(value).astype(int)
     N = len(points)
-    edges, _ = _unique_edges(tets[:, EDGES].reshape(-1, 2), N)
+    edges, inverse = _unique_edges(tets[:, EDGES].reshape(-1, 2), N)
+    lengths = np.linalg.norm(_min_image(points[edges[:, 1]] - points[edges[:, 0]]), axis=1)
+    of_tet = lengths[inverse].reshape(-1, 6)
+    longest = np.zeros(len(edges), bool)  # in any of its tetrahedra
+    longest[inverse[(of_tet > of_tet.max(1, keepdims=True) * (1 - 1e-9)).ravel()]] = True
+    shortest = np.full(N, np.inf)  # edge at each vertex
+    np.minimum.at(shortest, edges.ravel(), np.repeat(lengths, 2))
 
     # Where the surface crosses the background edges.
-    crossed = edges[sign[edges[:, 0]] * sign[edges[:, 1]] < 0]
-    a, b = crossed.T
+    crossed = sign[edges[:, 0]] * sign[edges[:, 1]] < 0
+    a, b = edges[crossed].T
     d = _min_image(points[b] - points[a])
     t = _roots(f, points[a], d, value[a])
     cut = points[a] + t[:, None] * d
 
     # Snap vertices to the closest cut that is too close to them.
-    length = np.linalg.norm(d, axis=1)
-    alpha = np.where(length > 0.95 / n, ALPHA_LONG, ALPHA_SHORT)
+    length = lengths[crossed]
+    alpha = np.where(longest[crossed], ALPHA_LONG, ALPHA_SHORT)
     vertex = np.concatenate([a, b])
     fraction = np.concatenate([t, 1 - t])
     distance = fraction * np.tile(length, 2)
     target = np.concatenate([cut, cut])
-    near = np.flatnonzero(fraction < np.tile(alpha, 2))
+    # The second limit only matters where the grid size changes.
+    near = np.flatnonzero((fraction < np.tile(alpha, 2)) & (distance < 0.45 * shortest[vertex]))
     near = near[np.lexsort((distance[near], vertex[near]))]
     moved, first = np.unique(vertex[near], return_index=True)
-    points = points.copy()
-    points[moved] = target[near[first]]
+    snapped = points.copy()
+    snapped[moved] = target[near[first]]
+    # Undo snaps that would flip or flatten a background tetrahedron.
+    original = _volumes(points, tets)
+    while True:
+        bad = _volumes(snapped, tets) / original < 0.05
+        if not bad.any():
+            break
+        # Only the largest move: tiny ones are harmless, and undoing them would
+        # leave vertices almost on the surface, which makes slivers.
+        move = np.linalg.norm(snapped - points, axis=1)[tets[bad]]
+        undo = tets[bad][np.arange(len(move)), move.argmax(1)]
+        snapped[undo] = points[undo]
+    moved = moved[(snapped[moved] != points[moved]).any(1)]
+    points = snapped
     sign[moved] = 0
 
     # Cut points still needed become new vertices.
@@ -173,37 +257,54 @@ def mesh_cell(f, n, order=2):
     tets = np.take_along_axis(tets, np.argsort(sign[tets], axis=1, kind="stable"), 1)
     s = sign[tets]
     n_in, n_out = (s < 0).sum(1), (s > 0).sum(1)
-    out = [tets[(n_out == 0) & (n_in > 0)]]
+    out, parents = [], []
+
+    def add(new, index):
+        """Elements cut from tetrahedra ``index``: (len(index), 4) or k times as many."""
+        out.append(new)
+        parents.append(np.tile(index, len(new) // max(len(index), 1)))
+
+    def case(i, o):
+        index = np.flatnonzero((n_in == i) & (n_out == o))
+        return index, tets[index].T
+
+    whole = np.flatnonzero((n_out == 0) & (n_in > 0))
+    add(tets[whole], whole)
     # All four vertices on the surface: decide by the centre.
-    flat = tets[(n_out == 0) & (n_in == 0)]
+    flat = np.flatnonzero((n_out == 0) & (n_in == 0))
     if len(flat):
-        x = points[flat]
-        x = x - np.round(x - x[:, :1])
-        out.append(flat[f(x.mean(1)) < 0])
-    case = lambda i, o: tets[(n_in == i) & (n_out == o)].T
-    v = case(3, 1)
-    out.append(_split_prisms(np.stack([v[0], v[1], v[2], *(cut_id(v[i], v[3]) for i in range(3))], 1)))
-    v = case(2, 2)
-    out.append(_split_prisms(np.stack([v[0], cut_id(v[0], v[2]), cut_id(v[0], v[3]),
-                                       v[1], cut_id(v[1], v[2]), cut_id(v[1], v[3])], 1)))
-    v = case(2, 1)
-    out.append(_split_pyramids(np.stack([v[0], v[1], cut_id(v[1], v[3]), cut_id(v[0], v[3])], 1), v[2]))
-    v = case(1, 1)
-    out.append(np.stack([v[0], v[1], v[2], cut_id(v[0], v[3])], 1))
-    v = case(1, 2)
-    out.append(np.stack([v[0], v[1], cut_id(v[0], v[2]), cut_id(v[0], v[3])], 1))
-    v = case(1, 3)
-    out.append(np.stack([v[0], *(cut_id(v[0], v[i]) for i in (1, 2, 3))], 1))
+        x = points[tets[flat]]
+        flat = flat[f((x - np.round(x - x[:, :1])).mean(1)) < 0]
+        add(tets[flat], flat)
+    index, v = case(3, 1)
+    add(*_split_prisms(np.stack([v[0], v[1], v[2], *(cut_id(v[i], v[3]) for i in range(3))], 1), index))
+    index, v = case(2, 2)
+    add(*_split_prisms(np.stack([v[0], cut_id(v[0], v[2]), cut_id(v[0], v[3]),
+                                 v[1], cut_id(v[1], v[2]), cut_id(v[1], v[3])], 1), index))
+    index, v = case(2, 1)
+    add(_split_pyramids(np.stack([v[0], v[1], cut_id(v[1], v[3]), cut_id(v[0], v[3])], 1), v[2]), index)
+    index, v = case(1, 1)
+    add(np.stack([v[0], v[1], v[2], cut_id(v[0], v[3])], 1), index)
+    index, v = case(1, 2)
+    add(np.stack([v[0], v[1], cut_id(v[0], v[2]), cut_id(v[0], v[3])], 1), index)
+    index, v = case(1, 3)
+    add(np.stack([v[0], *(cut_id(v[0], v[i]) for i in (1, 2, 3))], 1), index)
     tets = np.concatenate(out)
     if not len(tets):
         raise ValueError("The cell is empty at this resolution")
 
     used, tets = np.unique(tets, return_inverse=True)
-    mesh = Mesh(points[used], tets.reshape(-1, 4), h=1 / n)
-    x = mesh.element_points()
-    negative = np.linalg.det(x[:, 1:] - x[:, :1]) < 0
+    mesh = Mesh(points[used], tets.reshape(-1, 4), parents=np.concatenate(parents))
+    negative = _volumes(mesh.points, mesh.tets) < 0
     mesh.tets[negative] = mesh.tets[negative][:, [0, 2, 1, 3]]
     return mesh if order == 1 else _quadratic(mesh, f)
+
+
+def _volumes(points, tets):
+    """Signed volumes (times 6) of straight tetrahedra."""
+    x = points[tets]
+    x = x - np.round(x - x[:, :1])
+    return np.linalg.det(x[:, 1:] - x[:, :1])
 
 
 def boundary_faces(tets):
@@ -233,7 +334,7 @@ def _quadratic(mesh, f):
     tets = np.column_stack([mesh.tets, N + edge_of])
     straightened = np.zeros(len(tets), bool)
     for _ in range(20):  # straighten invalid elements until all are valid
-        out = Mesh(np.concatenate([mesh.points, curved]), tets, h=mesh.h)
+        out = Mesh(np.concatenate([mesh.points, curved]), tets, parents=mesh.parents)
         bad = _scaled_jacobian(out.element_points()) < 0.1
         new = bad & ~straightened
         if not new.any():
